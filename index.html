@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Wall Archery">
+<title>Wall Archery</title>
+<link rel="icon" href="data:,">
+<style>
+/* The colours are the design system's paper and ink (tools/design/tokens.json), as in the game. */
+html, body { margin: 0; height: 100%; background: #f6f4e8; overflow: hidden; }
+canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; outline: none; touch-action: none; }
+/* The game is laid out for a wide picture: a phone held upright is asked to turn. */
+#turn, #home { display: none; position: fixed; inset: 0; background: #f6f4e8; color: #26251f; font: 22px/1.4 "Hanken Grotesk", system-ui, sans-serif; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+@media (orientation: portrait) and (pointer: coarse) { #turn { display: flex; } }
+#home { background: #f6f4e8ee; flex-direction: column; gap: 16px; font-size: 18px; }
+#home p { margin: 0; max-width: 34em; }
+#home button { font: inherit; font-weight: 600; color: #fff; background: #02665e; border: 0; border-radius: 6px; padding: 12px 32px; }
+</style>
+</head>
+<body>
+<canvas id="glcanvas" tabindex="1"></canvas>
+<div id="turn">Turn the phone sideways to play.</div>
+<div id="home">
+<p><b>This browser can't show a page in full screen.</b></p>
+<p>Open the game in Safari or Chrome, choose Share (or the menu), then "Add to Home Screen". Started from there, it fills the screen.</p>
+<p>Scores and sight marks kept in this browser may not follow along.</p>
+<button onclick="this.parentNode.style.display='none'">OK</button>
+</div>
+<script src="gl.js"></script>
+<script src="audio.js"></script>
+<script>
+// What the game saves (players, results, sight notes, settings) is kept by the browser, for this page alone.
+var kept = new Uint8Array(0);
+// Full screen: a browser only allows it while a finger, button or key is being lifted, so the game's
+// wish is kept until the next one. Where the screen can be locked, it is locked sideways.
+// On a phone or tablet the browser's bars take much of a low screen, so there the first tap asks for it
+// without being told. Leaving full screen, or the tick in the settings, turns it off until the page is opened again.
+var finger = matchMedia("(pointer: coarse)").matches, alone = navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
+function hasFull() {
+    return !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+}
+var wantFull = finger && hasFull(), asking = false;
+function fullNow() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+}
+// `again`: this try may come too late after the finger; then the wish stays for the next one.
+function goFull(again) {
+    if (!wantFull || asking || fullNow()) {
+        return;
+    }
+    var e = document.documentElement, f = e.requestFullscreen || e.webkitRequestFullscreen;
+    if (!f) {
+        wantFull = false;
+        return;
+    }
+    var p = f.call(e);
+    if (p && p.then) {
+        // One lifted finger is told as several events: ask once.
+        asking = true;
+        p.then(function () {
+            asking = false;
+            if (screen.orientation && screen.orientation.lock) {
+                screen.orientation.lock("landscape").catch(function () {});
+            }
+        }).catch(function () {
+            asking = false;
+            wantFull = again === true;
+        });
+    }
+}
+["pointerup", "touchend", "keyup"].forEach(function (n) {
+    window.addEventListener(n, goFull, true);
+});
+["fullscreenchange", "webkitfullscreenchange"].forEach(function (n) {
+    document.addEventListener(n, function () {
+        if (!fullNow()) {
+            wantFull = false;
+        }
+    });
+});
+// A line typed in the browser's own box, for a phone, which shows no keyboard for a picture.
+var asked = new Uint8Array(0);
+miniquad_add_plugin({
+    name: "wall_archery_store",
+    version: 2,
+    register_plugin: function (importObject) {
+        importObject.env.wall_archery_keep = function (text, len) {
+            try {
+                localStorage.setItem("wall-archery", new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, text, len)));
+                return 1;
+            } catch (e) {
+                return 0;
+            }
+        };
+        importObject.env.wall_archery_kept_len = function () {
+            try {
+                kept = new TextEncoder().encode(localStorage.getItem("wall-archery") || "");
+            } catch (e) {
+                kept = new Uint8Array(0);
+            }
+            return kept.length;
+        };
+        importObject.env.wall_archery_kept = function (into) {
+            new Uint8Array(wasm_memory.buffer, into, kept.length).set(kept);
+        };
+        importObject.env.wall_archery_full = function (on) {
+            if (on && !hasFull()) {
+                document.getElementById("home").style.display = "flex";
+                return;
+            }
+            wantFull = !!on;
+            if (!on && fullNow()) {
+                (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+            }
+            // The press on the game's button is still fresh enough for most browsers.
+            goFull(true);
+        };
+        importObject.env.wall_archery_is_full = function () {
+            return wantFull || fullNow() ? 1 : 0;
+        };
+        // Without full screen for a page (an iPhone, and the browser inside many apps) the button stays on a phone,
+        // and tells the way round it. Opened from the home screen there are no bars left to hide.
+        importObject.env.wall_archery_can_full = function () {
+            return hasFull() || finger && !alone ? 1 : 0;
+        };
+        importObject.env.wall_archery_finger = function () {
+            return finger ? 1 : 0;
+        };
+        importObject.env.wall_archery_ask = function (text, len) {
+            var answer = window.prompt(new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, text, len)), "");
+            asked = new TextEncoder().encode(answer || "");
+            return asked.length;
+        };
+        importObject.env.wall_archery_asked = function (into) {
+            new Uint8Array(wasm_memory.buffer, into, asked.length).set(asked);
+        };
+    }
+});
+load("wall-archery.wasm");
+</script>
+</body>
+</html>
